@@ -181,6 +181,27 @@ When you pass
 to a client command (e.g. expose), the daemon reloads that file before activating.
 .PP
 Relevant
+.B [system]
+options:
+.TP
+.B filterBspwmScratch
+Boolean, default false. When true on bspwm, windows marked as scratchpad are excluded from switch, expose, and paging. Skippy\-xd lists scratch node IDs with
+.BI bspwmControl " query -N -n '.scratch'"
+and treats each id as the X client window id (bspwm: a leaf node's id is its client's window id). This works with forks that omit window fields in
+.BI "query -T"
+JSON or do not implement
+.BR "query -W" .
+.TP
+.B bspwmControl
+String, default
+.BR bspc .
+Name or absolute path of your bspc\-compatible control binary. Custom bspwm builds often install a differently named command (e.g.
+.BR 024bspc ).
+The daemon may not inherit your interactive shell
+.BR PATH ;
+if queries do nothing, set a full path here.
+.PP
+Relevant
 .B [appearance]
 options include:
 .TP

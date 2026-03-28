@@ -83,6 +83,8 @@ wm_check(session_t *ps) {
 }
 
 dlist *wm_get_stack(session_t *ps);
+void wm_bspwm_scratch_refresh(session_t *ps);
+bool wm_bspwm_scratch_contains(session_t *ps, Window w);
 Pixmap wm_get_root_pmap(Display *dpy);
 unsigned long wm_get_desktops(session_t *ps);
 long wm_get_current_desktop(session_t *ps);

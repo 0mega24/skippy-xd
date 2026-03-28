@@ -242,6 +242,10 @@ typedef struct {
 	char *pipePath2;
 	int clientList;
 	bool pseudoTrans;
+	/** When true, exclude bspwm scratchpad windows (via bspc query). */
+	bool filterBspwmScratch;
+	/** bspc-compatible binary name or full path (default "bspc"); used when filterBspwmScratch is true. */
+	char *bspwmControl;
 
 	bool showOnlyCurrentMonitor;
 	bool filterxscreen;
@@ -344,6 +348,8 @@ typedef struct {
 	.pipePath2 = NULL, \
 	.clientList = 0, \
 	.pseudoTrans = true, \
+	.filterBspwmScratch = false, \
+	.bspwmControl = NULL, \
 \
 	.showOnlyCurrentMonitor = false, \
 	.filterxscreen = true, \

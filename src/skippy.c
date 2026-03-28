@@ -891,6 +891,7 @@ anime(
 static void
 count_clients(MainWin *mw)
 {
+	wm_bspwm_scratch_refresh(mw->ps);
 	// Update the list of windows with correct z-ordering
 	dlist *stack = dlist_first(wm_get_stack(mw->ps));
 	mw->clients = dlist_first(mw->clients);
@@ -918,9 +919,12 @@ count_clients(MainWin *mw)
 	dlist *new_clients = NULL;
 
 	foreach_dlist (stack) {
+		Window wid = (Window) iter->data;
+		if (wm_bspwm_scratch_contains(mw->ps, wid))
+			continue;
 		dlist *insert_point = dlist_find(mw->clients, clientwin_cmp_func, iter->data);
-		if (!insert_point && ((Window) iter->data) != mw->window) {
-			ClientWin *cw = clientwin_create(mw, (Window)iter->data);
+		if (!insert_point && wid != mw->window) {
+			ClientWin *cw = clientwin_create(mw, wid);
 			if (!cw) continue;
 			new_clients = dlist_add(new_clients, cw);
 		}
@@ -2844,6 +2848,9 @@ load_config_file(session_t *ps)
 			ps->o.clientList = 2;
 	}
     config_get_bool_wrap(config, "system", "pseudoTrans", &ps->o.pseudoTrans);
+    config_get_bool_wrap(config, "system", "filterBspwmScratch", &ps->o.filterBspwmScratch);
+	free(ps->o.bspwmControl);
+	ps->o.bspwmControl = mstrdup(config_get(config, "system", "bspwmControl", "bspc"));
 
     config_get_bool_wrap(config, "multimonitor", "showOnlyCurrentMonitor", &ps->o.showOnlyCurrentMonitor);
     config_get_bool_wrap(config, "multimonitor", "showOnlyCurrentScreen", &ps->o.filterxscreen);
@@ -3267,6 +3274,7 @@ main_end:
 			free(ps->o.config_path);
 			free(ps->o.pipePath);
 			free(ps->o.pipePath2);
+			free(ps->o.bspwmControl);
 			free(ps->o.clientDisplayModes);
 			free(ps->o.highlight_tint);
 			free(ps->o.previewBorderColor);

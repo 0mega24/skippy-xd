@@ -1144,3 +1144,85 @@ wid_get_prop_adv(const session_t *ps, Window w, Atom atom, long offset,
   };
 }
 
+/* --- bspwm scratchpad filter (optional; uses bspc) ------------------------ */
+
+static Window *bspwm_scratch_ids;
+static unsigned bspwm_scratch_n;
+
+static int
+bspwm_scratch_append(Window w)
+{
+	Window *n = realloc(bspwm_scratch_ids,
+			(bspwm_scratch_n + 1u) * sizeof *bspwm_scratch_ids);
+	if (!n)
+		return -1;
+	bspwm_scratch_ids = n;
+	bspwm_scratch_ids[bspwm_scratch_n++] = w;
+	return 0;
+}
+
+static const char *
+bspwm_control_bin(session_t *ps)
+{
+	if (ps->o.bspwmControl && ps->o.bspwmControl[0])
+		return ps->o.bspwmControl;
+	return "bspc";
+}
+
+void
+wm_bspwm_scratch_refresh(session_t *ps)
+{
+	free(bspwm_scratch_ids);
+	bspwm_scratch_ids = NULL;
+	bspwm_scratch_n = 0;
+	if (!ps->o.filterBspwmScratch)
+		return;
+
+	const char *bc = bspwm_control_bin(ps);
+	char cmd[2048];
+	/*
+	 * List scratchpad node IDs with query -N (works on forks without "query -W").
+	 * For leaf clients, bspwm's node id equals the X client window id, so we use
+	 * each listed id as the Window to filter — no need for query -T JSON (some
+	 * forks omit windowId/window_id there).
+	 */
+	snprintf(cmd, sizeof cmd, "%s query -N -n '.scratch' 2>/dev/null", bc);
+	FILE *fp = popen(cmd, "r");
+	if (!fp) {
+		printfef(true,
+				"(): filterBspwmScratch: could not run \"%s\" (set [system] bspwmControl to the full path if it is not in PATH for the daemon)",
+				cmd);
+		return;
+	}
+	char line[512];
+	while (fgets(line, sizeof line, fp)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			++s;
+		char *e = s + strlen(s);
+		while (e > s && (e[-1] == '\n' || e[-1] == '\r'))
+			*--e = 0;
+		if (e == s)
+			continue;
+		char *endp = NULL;
+		unsigned long wid = strtoul(s, &endp, 0);
+		if (endp == s || wid == 0)
+			continue;
+		bspwm_scratch_append((Window) wid);
+	}
+	pclose(fp);
+
+	printfdf(false, "(): bspwm scratch windows excluded: %u", bspwm_scratch_n);
+}
+
+bool
+wm_bspwm_scratch_contains(session_t *ps, Window w)
+{
+	if (!ps->o.filterBspwmScratch)
+		return false;
+	for (unsigned i = 0; i < bspwm_scratch_n; ++i)
+		if (bspwm_scratch_ids[i] == w)
+			return true;
+	return false;
+}
+
