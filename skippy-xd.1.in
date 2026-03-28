@@ -172,6 +172,42 @@ User configuration file.
 .TP
 .I /etc/xdg/skippy-xd.rc
 System wide configuration file.
+.PP
+The daemon logs which file it loaded when started with
+.BR \-\-start-daemon .
+When you pass
+.B \-\-config
+.I PATH
+to a client command (e.g. expose), the daemon reloads that file before activating.
+.PP
+Relevant
+.B [appearance]
+options include:
+.TP
+.B cornerRadius
+Rounded corners for thumbnails (pixels in config; scaled to the layout, at least 1 pixel when non\-zero).
+.TP
+.B previewBorderWidth
+Border thickness in pixels; 0 disables. Scaled like
+.BR cornerRadius .
+.TP
+.B previewBorderColor
+.TP
+.B previewBorderHighlightColor
+.TP
+.B previewBorderMultiselectColor
+Border colors for unfocused, focused, and multi\-selected previews (X color names or
+.BR #RRGGBB ).
+.TP
+.B previewBorderUseHighlight
+If true, the focused preview uses the highlight tint color for the border (opaque).
+.PP
+Relevant
+.B [layout]
+options for paging include:
+.TP
+.B pagingOccupiedOnly
+Boolean, default false. When true, paging mode lays out a compact grid: one tile per virtual desktop that has at least one client window (after the usual filters), and always includes the current desktop even if it has no windows. When false, paging shows a tile for every virtual desktop reported by the window manager (previous behavior).
 .SH EXAMPLES
 .SS Starting the Daemon
 .PP

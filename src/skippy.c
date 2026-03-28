@@ -59,6 +59,8 @@ Picture XRoundedRectMask(session_t *ps,
 		int radius,
 		Pixmap *out_pix)
 {
+	radius = clamp_rounded_rect_radius(radius, w, h);
+
 	/* Create 8-bit alpha pixmap */
 	Pixmap pm = XCreatePixmap(ps->dpy, RootWindow(ps->dpy, ps->screen), w, h, 8);
 
@@ -120,6 +122,78 @@ void XRoundedRectComposite(session_t *ps,
 
     XRenderFreePicture(ps->dpy, mask);
     XFreePixmap(ps->dpy, pm);
+}
+
+void
+XRoundedRectRingComposite(session_t *ps,
+		Picture dst,
+		int dst_x, int dst_y,
+		int w, int h,
+		int radius,
+		int border_width,
+		XRenderColor *color)
+{
+	if (border_width <= 0 || !color || color->alpha == 0)
+		return;
+
+	radius = clamp_rounded_rect_radius(radius, w, h);
+
+	int bw = rounded_ring_effective_border_width(w, h, border_width);
+	if (bw < 1)
+		return;
+
+	int iw = w - 2 * bw;
+	int ih = h - 2 * bw;
+	int ir = radius - bw;
+	if (ir < 0)
+		ir = 0;
+	ir = clamp_rounded_rect_radius(ir, iw, ih);
+
+	Pixmap pm_o;
+	Picture outer = XRoundedRectMask(ps, w, h, radius, &pm_o);
+
+	if (iw <= 0 || ih <= 0) {
+		Picture solid = XRenderCreateSolidFill(ps->dpy, color);
+		XRenderComposite(ps->dpy, PictOpOver, solid, outer, dst,
+				0, 0, 0, 0, dst_x, dst_y, w, h);
+		XRenderFreePicture(ps->dpy, solid);
+		XRenderFreePicture(ps->dpy, outer);
+		XFreePixmap(ps->dpy, pm_o);
+		return;
+	}
+
+	Pixmap pm_i;
+	Picture inner = XRoundedRectMask(ps, iw, ih, ir, &pm_i);
+
+	Window root = RootWindow(ps->dpy, ps->screen);
+	Pixmap ring_pm = XCreatePixmap(ps->dpy, root, w, h, 8);
+	XRenderPictFormat *fmt = XRenderFindStandardFormat(ps->dpy, PictStandardA8);
+	Picture ring = XRenderCreatePicture(ps->dpy, ring_pm, fmt, 0, NULL);
+
+	{
+		XRenderColor z = { 0, 0, 0, 0 };
+		XRenderFillRectangle(ps->dpy, PictOpSrc, ring, &z, 0, 0, w, h);
+	}
+
+	XRenderComposite(ps->dpy, PictOpSrc, outer, None, ring,
+			0, 0, 0, 0, 0, 0, w, h);
+	/* PictOpOutReverse: dst = dst * (1 - src_alpha) — ring keeps pixels where inner=0,
+	 * zeroes where inner=1. This punches a rounded hole matching the inner mask. */
+	XRenderComposite(ps->dpy, PictOpOutReverse, inner, None, ring,
+			0, 0, 0, 0, bw, bw, iw, ih);
+
+	XRenderFreePicture(ps->dpy, outer);
+	XFreePixmap(ps->dpy, pm_o);
+
+	Picture solid = XRenderCreateSolidFill(ps->dpy, color);
+	XRenderComposite(ps->dpy, PictOpOver, solid, ring, dst,
+			0, 0, 0, 0, dst_x, dst_y, w, h);
+
+	XRenderFreePicture(ps->dpy, solid);
+	XRenderFreePicture(ps->dpy, ring);
+	XFreePixmap(ps->dpy, ring_pm);
+	XRenderFreePicture(ps->dpy, inner);
+	XFreePixmap(ps->dpy, pm_i);
 }
 
 /**
@@ -1056,20 +1130,76 @@ init_layout(MainWin *mw, enum layoutmode layout, Window leader)
 	init_focus(mw, layout, leader);
 }
 
+/** Slot index of @a desktop in sorted @a occupied[0..count) or -1 if missing. */
+static int
+paging_desktop_slot_compact(const int *occupied, int count, int desktop)
+{
+	for (int i = 0; i < count; i++)
+		if (occupied[i] == desktop)
+			return i;
+	return -1;
+}
+
 static void
 init_paging_layout(MainWin *mw, enum layoutmode layout, Window leader)
 {
-	int screencount = wm_get_desktops(mw->ps);
-	if (screencount == -1)
+	int ndesk_total = wm_get_desktops(mw->ps);
+	if (ndesk_total < 1)
+		ndesk_total = 1;
+
+	int current_desktop = wm_get_current_desktop(mw->ps);
+	if (current_desktop < 0 || current_desktop >= ndesk_total)
+		current_desktop = 0;
+
+	int *occupied = NULL;
+	int occ_count = 0;
+
+	if (mw->ps->o.pagingOccupiedOnly) {
+		bool *mark = calloc((size_t) ndesk_total, sizeof(bool));
+		if (!mark) {
+			printfef(true, "(): calloc failed for pagingOccupiedOnly");
+			exit(1);
+		}
+		mark[current_desktop] = true;
+		foreach_dlist (mw->clientondesktop) {
+			ClientWin *cw = (ClientWin *) iter->data;
+			long wd = wm_get_window_desktop(mw->ps, cw->wid_client);
+			if (wd == -1)
+				mark[current_desktop] = true;
+			else if (wd >= 0 && wd < ndesk_total)
+				mark[(int) wd] = true;
+		}
+		for (int i = 0; i < ndesk_total; i++)
+			if (mark[i])
+				occ_count++;
+		occupied = malloc((size_t) occ_count * sizeof(int));
+		if (!occupied) {
+			free(mark);
+			printfef(true, "(): malloc failed for pagingOccupiedOnly");
+			exit(1);
+		}
+		int oi = 0;
+		for (int i = 0; i < ndesk_total; i++)
+			if (mark[i])
+				occupied[oi++] = i;
+		free(mark);
+	}
+
+	int screencount = ndesk_total;
+	if (mw->ps->o.pagingOccupiedOnly)
+		screencount = occ_count;
+
+	if (screencount < 1)
 		screencount = 1;
-	int desktop_dim = ceil(sqrt(screencount));
+
+	int desktop_dim = ceil(sqrt((double) screencount));
 
 	int desktop_width = mw->width;
 	int desktop_height = mw->height;
 
 #ifdef CFG_XINERAMA
 	printfdf(false,"(): detecting %d screens and %d virtual desktops",
-			mw->xin_screens, screencount);
+			mw->xin_screens, ndesk_total);
 
 	int minx = INT_MAX;
 	int miny = INT_MAX;
@@ -1097,20 +1227,30 @@ init_paging_layout(MainWin *mw, enum layoutmode layout, Window leader)
 	// such that screenwidth == ceil(sqrt(screencount))
 	// and the screenheight == ceil(screencount / screenwidth)
 	int screenwidth = desktop_dim;
-	int screenheight = ceil((float)screencount / (float)screenwidth);
+	int screenheight = (int) ceil((double) screencount / (double) screenwidth);
 
 	foreach_dlist (mw->clientondesktop) {
 		ClientWin *cw = (ClientWin *) iter->data;
-		int win_desktop = wm_get_window_desktop(mw->ps, cw->wid_client);
-		int current_desktop = wm_get_current_desktop(mw->ps);
+		int win_desktop = (int) wm_get_window_desktop(mw->ps, cw->wid_client);
 		if (win_desktop == -1)
 			win_desktop = current_desktop;
 
-		int win_desktop_x = win_desktop % screenwidth;
-		int win_desktop_y = win_desktop / screenwidth;
+		int win_k = win_desktop;
+		int curr_k = current_desktop;
+		if (mw->ps->o.pagingOccupiedOnly) {
+			win_k = paging_desktop_slot_compact(occupied, occ_count, win_desktop);
+			curr_k = paging_desktop_slot_compact(occupied, occ_count, current_desktop);
+			if (win_k < 0)
+				win_k = 0;
+			if (curr_k < 0)
+				curr_k = 0;
+		}
 
-		int current_desktop_x = current_desktop % screenwidth;
-		int current_desktop_y = current_desktop / screenwidth;
+		int win_desktop_x = win_k % screenwidth;
+		int win_desktop_y = win_k / screenwidth;
+
+		int current_desktop_x = curr_k % screenwidth;
+		int current_desktop_y = curr_k / screenwidth;
 
 		cw->x = cw->src.x + win_desktop_x * (desktop_width + mw->distance);
 		cw->y = cw->src.y + win_desktop_y * (desktop_height + mw->distance);
@@ -1134,10 +1274,10 @@ init_paging_layout(MainWin *mw, enum layoutmode layout, Window leader)
 	mw->desktoptransform.matrix[2][2] = 1.0;
 
 	// create windows which represent each virtual desktop
-	int current_desktop = wm_get_current_desktop(mw->ps);
-	for (int j=0, k=0; j<screenheight; j++) {
-		for (int i=0; i<screenwidth && k<screencount; i++) {
-			int desktop_idx = screenwidth * j + i;
+	for (int k = 0; k < screencount; k++) {
+		int i = k % screenwidth;
+		int j = k / screenwidth;
+		int desktop_idx = mw->ps->o.pagingOccupiedOnly ? occupied[k] : k;
 			XSetWindowAttributes sattr = {
 				.event_mask = ButtonPressMask | ButtonReleaseMask | KeyPressMask
 					| KeyReleaseMask | PointerMotionMask | FocusChangeMask,
@@ -1217,11 +1357,10 @@ init_paging_layout(MainWin *mw, enum layoutmode layout, Window leader)
 					}
 				}
 			}
-			k++;
-		}
 	}
 
 	mw->focuslist = dlist_dup(mw->dminis);
+	free(occupied);
 }
 
 static void
@@ -1621,7 +1760,8 @@ mainloop(session_t *ps, bool activate_on_start) {
 									s_x + mw->xoff, s_y + mw->yoff,
 									s_w,
 									s_h,
-									ps->o.cornerRadius * mw->multiplier);
+									scale_appearance_px(ps->o.cornerRadius,
+											mw->multiplier));
 							iter++;
 						}
 #else
@@ -1631,7 +1771,8 @@ mainloop(session_t *ps, bool activate_on_start) {
 								cw->x + mw->xoff, cw->y + mw->yoff,
 								cw->src.width * mw->multiplier,
 								cw->src.height * mw->multiplier,
-								ps->o.cornerRadius * mw->multiplier);
+								scale_appearance_px(ps->o.cornerRadius,
+										mw->multiplier));
 #endif /* CFG_XINERAMA */
 						XClearWindow(ps->dpy, mw->window);
 					}
@@ -2749,6 +2890,7 @@ load_config_file(session_t *ps)
     }
     config_get_bool_wrap(config, "layout", "switchCycleDesktops", &ps->o.switchCycleDesktops);
     config_get_bool_wrap(config, "layout", "exposeCycleDesktops", &ps->o.exposeCycleDesktops);
+    config_get_bool_wrap(config, "layout", "pagingOccupiedOnly", &ps->o.pagingOccupiedOnly);
     config_get_int_wrap(config, "layout", "switchWaitDuration", &ps->o.switchWaitDuration, 0, 2000);
     config_get_bool_wrap(config, "layout", "switchCycleDuringWait", &ps->o.switchCycleDuringWait);
     config_get_int_wrap(config, "layout", "distance", &ps->o.distance, 5, INT_MAX);
@@ -2779,6 +2921,15 @@ load_config_file(session_t *ps)
     config_get_bool_wrap(config, "bindings", "moveMouse", &ps->o.moveMouse);
     config_get_bool_wrap(config, "appearance", "includeFrame", &ps->o.includeFrame);
 	config_get_int_wrap(config, "appearance", "cornerRadius", &ps->o.cornerRadius, 0, INT_MAX);
+	config_get_int_wrap(config, "appearance", "previewBorderWidth",
+			&ps->o.previewBorderWidth, 0, INT_MAX);
+	free(ps->o.previewBorderColor);
+	free(ps->o.previewBorderHighlightColor);
+	free(ps->o.previewBorderMultiselectColor);
+	ps->o.previewBorderColor = mstrdup(config_get(config, "appearance", "previewBorderColor", "#888888"));
+	ps->o.previewBorderHighlightColor = mstrdup(config_get(config, "appearance", "previewBorderHighlightColor", "#FFFFFF"));
+	ps->o.previewBorderMultiselectColor = mstrdup(config_get(config, "appearance", "previewBorderMultiselectColor", "#66B6F6"));
+	config_get_bool_wrap(config, "appearance", "previewBorderUseHighlight", &ps->o.previewBorderUseHighlight);
     {
         static client_disp_mode_t DEF_CLIDISPM[] = {
             CLIDISP_THUMBNAIL, CLIDISP_ZOMBIE, CLIDISP_ICON, CLIDISP_FILLED, CLIDISP_NONE
@@ -3118,6 +3269,9 @@ main_end:
 			free(ps->o.pipePath2);
 			free(ps->o.clientDisplayModes);
 			free(ps->o.highlight_tint);
+			free(ps->o.previewBorderColor);
+			free(ps->o.previewBorderHighlightColor);
+			free(ps->o.previewBorderMultiselectColor);
 			free(ps->o.tooltip_border);
 			free(ps->o.tooltip_background);
 			free(ps->o.tooltip_text);

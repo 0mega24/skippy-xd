@@ -466,17 +466,83 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 
 	if (!source) return;
 
+	int pic_radius = scale_appearance_px(ps->o.cornerRadius, mw->multiplier);
+	/*
+	 * Paint order for window tiles: (1) thumbnail clipped to rounded rect in the pixmap
+	 * (matches picom-style preview), (2) rounded tint, (3) ring border on that silhouette.
+	 * Rounded composite must run before tint/border; do not rely on XShape alone for content.
+	 */
+	bool rounded_pixmap_thumb = cw->paneltype == WINTYPE_WINDOW
+			&& pic_radius > 0 && !cw->zombie;
+
+	int bw_cfg = scale_appearance_px(ps->o.previewBorderWidth, mw->multiplier);
+	/* Same bw the ring will use; inset must match or inner border corners gap from content. */
+	int bw_effective = rounded_ring_effective_border_width(
+			cw->mini.width, cw->mini.height, bw_cfg);
+	/*
+	 * Outer radius must match XRoundedRectRingComposite: clamp(pic_radius, w, h) on the
+	 * tile. Use full mini size so partial damage bounds do not change R (ring/thumb stay
+	 * concentric). r_inner must use the same R_outer − bw as the ring's inner mask.
+	 */
+	int R_outer = clamp_rounded_rect_radius(pic_radius,
+			cw->mini.width, cw->mini.height);
+	/*
+	 * With a border: draw thumbnail+tint *inset* by bw_effective so the content's outer
+	 * rounded edge matches the ring's inner edge (parallel offset). Force full-tile
+	 * repaint when inset is used so damage rects stay consistent.
+	 */
+	bool inset_border = rounded_pixmap_thumb && bw_effective > 0
+			&& R_outer > bw_effective
+			&& cw->mini.width > 2 * bw_effective
+			&& cw->mini.height > 2 * bw_effective;
+	if (inset_border && pbound) {
+		s_x = 0;
+		s_y = 0;
+		s_w = cw->mini.width;
+		s_h = cw->mini.height;
+	}
+	int ins = inset_border ? bw_effective : 0;
+	int r_inner = 0;
+	if (inset_border)
+		r_inner = clamp_rounded_rect_radius(R_outer - bw_effective,
+				cw->mini.width - 2 * ins, cw->mini.height - 2 * ins);
+
 	// Drawing main picture
 	{
 		Picture mask = mw->normalPicture;
 		if (cw->zombie)
 			mask = mw->shadowPicture;
 
-		if (!ps->o.pseudoTrans) {
+		if (rounded_pixmap_thumb) {
+			XRenderColor clear = { 0, 0, 0, 0 };
+			XRenderFillRectangle(ps->dpy, PictOpSrc, cw->destination, &clear,
+					s_x, s_y, s_w, s_h);
+			if (!ps->o.pseudoTrans) {
+				if (inset_border) {
+					XRoundedRectComposite(mw->ps, source, cw->destination,
+							s_x + ins, s_y + ins, s_x + ins, s_y + ins,
+							s_w - 2 * ins, s_h - 2 * ins, r_inner);
+				} else {
+					XRoundedRectComposite(mw->ps, source, cw->destination,
+							s_x, s_y, s_x, s_y, s_w, s_h, R_outer);
+				}
+			} else {
+				XRoundedRectComposite(mw->ps, mw->background, cw->destination,
+						cw->mini.x + s_x, cw->mini.y + s_y,
+						s_x, s_y, s_w, s_h, R_outer);
+				if (inset_border) {
+					XRoundedRectComposite(mw->ps, source, cw->destination,
+							s_x + ins, s_y + ins, s_x + ins, s_y + ins,
+							s_w - 2 * ins, s_h - 2 * ins, r_inner);
+				} else {
+					XRoundedRectComposite(mw->ps, source, cw->destination,
+							s_x, s_y, s_x, s_y, s_w, s_h, R_outer);
+				}
+			}
+		} else if (!ps->o.pseudoTrans) {
 			XRenderComposite(ps->dpy, PictOpSrc, source, mask,
 					cw->destination, s_x, s_y, 0, 0, s_x, s_y, s_w, s_h);
-		}
-		else {
+		} else {
 			XRenderComposite(ps->dpy, PictOpSrc, mw->background, None,
 					cw->destination, cw->mini.x + s_x, cw->mini.y + s_y, 0, 0,
 					s_x, s_y, s_w, s_h);
@@ -507,7 +573,8 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 					XRoundedRectComposite(mw->ps,
 							source, cw->destination,
 							x, y, x, y, width, height,
-							ps->o.cornerRadius * mw->multiplier);
+							scale_appearance_px(ps->o.cornerRadius,
+									mw->multiplier));
 					iter++;
 				}
 #else
@@ -519,7 +586,8 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 				XRoundedRectComposite(mw->ps,
 						source, cw->destination,
 						x, y, x, y, width, height,
-						ps->o.cornerRadius * mw->multiplier);
+						scale_appearance_px(ps->o.cornerRadius,
+								mw->multiplier));
 #endif /* CFG_XINERAMA */
 			}
 		}
@@ -537,9 +605,13 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 		}
 	}
 
-	// Tinting
+	// Tinting + border ring (same corner radius as thumbnail).
+	// Paging: only virtual-desktop *page* tiles (CLIDISP_DESKTOP) get chrome — not window thumbs.
 	if (cw->paneltype == WINTYPE_WINDOW)
 	{
+		bool paging_chrome_page_tiles_only =
+				ps->o.mode != PROGMODE_PAGING || cw->mode == CLIDISP_DESKTOP;
+		if (paging_chrome_page_tiles_only) {
 		for (int j=0; j<2; j++) {
 			XRenderColor *tint = None;
 			if (j == 0 && cw->focused) {
@@ -550,7 +622,7 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 			}
 			if (j == 1 && cw->multiselect)
 				tint = &mw->highlightTint;
-					
+
 			if (tint && tint->alpha) {
 #ifdef CFG_XINERAMA
 				if (cw->mode == CLIDISP_DESKTOP)
@@ -558,35 +630,102 @@ clientwin_repaint(ClientWin *cw, const XRectangle *pbound)
 					XineramaScreenInfo *iter = mw->xin_info;
 					for (int i = 0; i < mw->xin_screens; ++i)
 					{
-						s_x = iter->x_org * mw->multiplier;
-						s_y = iter->y_org * mw->multiplier;
-						s_w = iter->width * mw->multiplier;
-						s_h = iter->height * mw->multiplier;
+						int tx = iter->x_org * mw->multiplier;
+						int ty = iter->y_org * mw->multiplier;
+						int tw = iter->width * mw->multiplier;
+						int th = iter->height * mw->multiplier;
 
-						XRoundedRectTint(mw->ps,
-								cw->destination, tint,
-								s_x, s_y, s_w, s_h, ps->o.cornerRadius * mw->multiplier);
+						if (inset_border && tw > 2 * ins && th > 2 * ins) {
+							int bwe = rounded_ring_effective_border_width(tw, th, bw_cfg);
+							int Rm = clamp_rounded_rect_radius(pic_radius, tw, th);
+							int rm = clamp_rounded_rect_radius(Rm - bwe,
+									tw - 2 * ins, th - 2 * ins);
+							XRoundedRectTint(mw->ps,
+									cw->destination, tint,
+									tx + ins, ty + ins, tw - 2 * ins, th - 2 * ins, rm);
+						} else {
+							int Rm = clamp_rounded_rect_radius(pic_radius, tw, th);
+							XRoundedRectTint(mw->ps,
+									cw->destination, tint,
+									tx, ty, tw, th, Rm);
+						}
 
-						XClearArea(mw->ps->dpy, cw->mini.window, s_x, s_y, s_w, s_h, False);
+						XClearArea(mw->ps->dpy, cw->mini.window, tx, ty, tw, th, False);
 						iter++;
 					}
 				}
-				else {
+				else
 #endif /* CFG_XINERAMA */
-					XRenderFillRectangle(mw->ps->dpy, PictOpOver,
-							cw->destination, tint, s_x, s_y, s_w, s_h);
+				{
+					if (inset_border) {
+						XRoundedRectTint(mw->ps,
+								cw->destination, tint,
+								s_x + ins, s_y + ins, s_w - 2 * ins, s_h - 2 * ins,
+								r_inner);
+					} else {
+						XRoundedRectTint(mw->ps,
+								cw->destination, tint,
+								s_x, s_y, s_w, s_h, R_outer);
+					}
 					XClearArea(mw->ps->dpy, cw->mini.window, s_x, s_y, s_w, s_h, False);
-#ifdef CFG_XINERAMA
 				}
-#endif /* CFG_XINERAMA */
 			}
 		}
+
+		if (bw_effective > 0) {
+			XRenderColor bcol;
+			if (cw->multiselect)
+				bcol = mw->previewBorderMultiselect;
+			else if (cw->focused && ps->o.previewBorderUseHighlight) {
+				bcol = mw->highlightTint;
+				bcol.alpha = 0xffff;
+			} else if (cw->focused)
+				bcol = mw->previewBorderFocused;
+			else
+				bcol = mw->previewBorderNormal;
+			if (bcol.alpha) {
+#ifdef CFG_XINERAMA
+				if (cw->mode == CLIDISP_DESKTOP)
+				{
+					XineramaScreenInfo *xiter = mw->xin_info;
+					for (int i = 0; i < mw->xin_screens; ++i)
+					{
+						int tx = xiter->x_org * mw->multiplier;
+						int ty = xiter->y_org * mw->multiplier;
+						int tw = xiter->width * mw->multiplier;
+						int th = xiter->height * mw->multiplier;
+
+						{
+							int prm = clamp_rounded_rect_radius(pic_radius, tw, th);
+							int bwx = rounded_ring_effective_border_width(tw, th, bw_cfg);
+							if (bwx > 0)
+								XRoundedRectRingComposite(mw->ps, cw->destination,
+										tx, ty, tw, th, prm, bwx, &bcol);
+						}
+						XClearArea(mw->ps->dpy, cw->mini.window, tx, ty, tw, th, False);
+						xiter++;
+					}
+				}
+				else
+#endif /* CFG_XINERAMA */
+				{
+					XRoundedRectRingComposite(mw->ps, cw->destination,
+							s_x, s_y, s_w, s_h, R_outer, bw_effective, &bcol);
+					XClearArea(mw->ps->dpy, cw->mini.window, s_x, s_y, s_w, s_h, False);
+				}
+			}
+		}
+		} /* paging_chrome_page_tiles_only */
 
 		if (ps->o.tooltip_show && ps->o.mode != PROGMODE_PAGING)
 			tooltip_draw(cw->tooltip, ps->o.multiselect? cw->multiselect: cw->focused);
 	}
 
-	XClearArea(mw->ps->dpy, cw->mini.window, s_x, s_y, s_w, s_h, False);
+	if (inset_border)
+		XClearArea(mw->ps->dpy, cw->mini.window, 0, 0,
+				cw->mini.width, cw->mini.height, False);
+	else
+		XClearArea(mw->ps->dpy, cw->mini.window, s_x, s_y, s_w, s_h, False);
 }
 
 void
@@ -656,10 +795,12 @@ void XRoundedRectTint(session_t *ps,
 
 void clientwin_round_corners(ClientWin *cw) {
 	session_t* ps = cw->mainwin->ps;
-	int radius = ps->o.cornerRadius * cw->mainwin->multiplier;
-	int dia = 2 * radius;
 	int w = cw->mini.width;
 	int h = cw->mini.height;
+	int radius = clamp_rounded_rect_radius(
+			scale_appearance_px(ps->o.cornerRadius, cw->mainwin->multiplier),
+			w, h);
+	int dia = 2 * radius;
 	XGCValues xgcv;
 	Pixmap mask = XCreatePixmap(ps->dpy, cw->mini.window, w, h, 1);
 	GC shape_gc = XCreateGC(ps->dpy, mask, 0, &xgcv);
@@ -667,14 +808,16 @@ void clientwin_round_corners(ClientWin *cw) {
 	XSetForeground(ps->dpy, shape_gc, 0);
 	XFillRectangle(ps->dpy, mask, shape_gc, 0, 0, w, h);
 	XSetForeground(ps->dpy, shape_gc, 1);
-	if (dia > 0) {
-		XFillArc(ps->dpy, mask, shape_gc, 0, 0, dia, dia, 0, 360 * 64);
-		XFillArc(ps->dpy, mask, shape_gc, w-dia-1, 0, dia, dia, 0, 360 * 64);
-		XFillArc(ps->dpy, mask, shape_gc, 0, h-dia-1, dia, dia, 0, 360 * 64);
-		XFillArc(ps->dpy, mask, shape_gc, w-dia-1, h-dia-1, dia, dia, 0, 360 * 64);
+	/* Same quarter-arc geometry as XRoundedRectMask (skippy.c) so shape matches pixmap. */
+	if (radius > 0) {
+		XFillArc(ps->dpy, mask, shape_gc, 0, 0, dia, dia, 90 * 64, 90 * 64);
+		XFillArc(ps->dpy, mask, shape_gc, w - dia, 0, dia, dia, 0 * 64, 90 * 64);
+		XFillArc(ps->dpy, mask, shape_gc, w - dia, h - dia, dia, dia, 270 * 64, 90 * 64);
+		XFillArc(ps->dpy, mask, shape_gc, 0, h - dia, dia, dia, 180 * 64, 90 * 64);
 	}
-	XFillRectangle(ps->dpy, mask, shape_gc, radius, 0, w-dia, h);
-	XFillRectangle(ps->dpy, mask, shape_gc, 0, radius, w, h-dia);
+	XFillRectangle(ps->dpy, mask, shape_gc, radius, 0, w - 2 * radius, radius);
+	XFillRectangle(ps->dpy, mask, shape_gc, radius, h - radius, w - 2 * radius, radius);
+	XFillRectangle(ps->dpy, mask, shape_gc, 0, radius, w, h - 2 * radius);
 	XShapeCombineMask(ps->dpy, cw->mini.window, ShapeBounding, 0, 0, mask, ShapeSet);
 	XFreePixmap(ps->dpy, mask);
 	XFreeGC(ps->dpy, shape_gc);

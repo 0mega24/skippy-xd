@@ -215,6 +215,51 @@ mainwin_reload(session_t *ps, MainWin *mw) {
 		}
 	}
 
+	{
+		XColor xc;
+		if (ps->o.previewBorderColor
+				&& XParseColor(dpy, mw->colormap, ps->o.previewBorderColor, &xc)) {
+			mw->previewBorderNormal.red = xc.red;
+			mw->previewBorderNormal.green = xc.green;
+			mw->previewBorderNormal.blue = xc.blue;
+		} else {
+			if (!XParseColor(dpy, mw->colormap, "#888888", &xc))
+				XParseColor(dpy, mw->colormap, "gray", &xc);
+			mw->previewBorderNormal.red = xc.red;
+			mw->previewBorderNormal.green = xc.green;
+			mw->previewBorderNormal.blue = xc.blue;
+		}
+		mw->previewBorderNormal.alpha = 0xffff;
+
+		if (ps->o.previewBorderHighlightColor
+				&& XParseColor(dpy, mw->colormap, ps->o.previewBorderHighlightColor, &xc)) {
+			mw->previewBorderFocused.red = xc.red;
+			mw->previewBorderFocused.green = xc.green;
+			mw->previewBorderFocused.blue = xc.blue;
+		} else {
+			if (!XParseColor(dpy, mw->colormap, "#FFFFFF", &xc))
+				XParseColor(dpy, mw->colormap, "white", &xc);
+			mw->previewBorderFocused.red = xc.red;
+			mw->previewBorderFocused.green = xc.green;
+			mw->previewBorderFocused.blue = xc.blue;
+		}
+		mw->previewBorderFocused.alpha = 0xffff;
+
+		if (ps->o.previewBorderMultiselectColor
+				&& XParseColor(dpy, mw->colormap, ps->o.previewBorderMultiselectColor, &xc)) {
+			mw->previewBorderMultiselect.red = xc.red;
+			mw->previewBorderMultiselect.green = xc.green;
+			mw->previewBorderMultiselect.blue = xc.blue;
+		} else {
+			if (!XParseColor(dpy, mw->colormap, "#66B6F6", &xc))
+				XParseColor(dpy, mw->colormap, "lightblue", &xc);
+			mw->previewBorderMultiselect.red = xc.red;
+			mw->previewBorderMultiselect.green = xc.green;
+			mw->previewBorderMultiselect.blue = xc.blue;
+		}
+		mw->previewBorderMultiselect.alpha = 0xffff;
+	}
+
 	mw->distance = ps->o.distance;
 
 	if (ps->o.updatetooltip) {

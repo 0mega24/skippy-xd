@@ -44,6 +44,7 @@ struct _mainwin_t {
 	XTransform transform, desktoptransform;
 	
 	XRenderColor highlightTint, multiselectTint;
+	XRenderColor previewBorderNormal, previewBorderFocused, previewBorderMultiselect;
 	Pixmap normalPixmap, shadowPixmap;
 	Picture normalPicture, shadowPicture;
 	

@@ -34,6 +34,46 @@
 #include <strings.h>
 #include <assert.h>
 
+/** Scale config pixel values (corner radius, border width) by layout; keep >=1 when config > 0. */
+static inline int
+scale_appearance_px(int config_px, float layout_multiplier)
+{
+	if (config_px <= 0)
+		return 0;
+	double v = (double) config_px * (double) layout_multiplier;
+	int scaled = (int) (v >= 0.0 ? v + 0.5 : v - 0.5);
+	return scaled < 1 ? 1 : scaled;
+}
+
+/** Clamp corner radius so 2*radius fits in w and h (rounded-rect is well-defined). */
+static inline int
+clamp_rounded_rect_radius(int radius, int w, int h)
+{
+	if (radius <= 0 || w <= 0 || h <= 0)
+		return 0;
+	int maxr = (w < h ? w : h) / 2;
+	return radius > maxr ? maxr : radius;
+}
+
+/**
+ * Border width actually used by XRoundedRectRingComposite (may shrink when 2*bw >= w or h).
+ * Thumbnail inset and r_inner must use this same value or the ring inner edge and content
+ * diverge (gaps at corners).
+ */
+static inline int
+rounded_ring_effective_border_width(int w, int h, int border_width)
+{
+	if (border_width <= 0)
+		return 0;
+	int bw = border_width;
+	if (bw * 2 >= w || bw * 2 >= h) {
+		bw = (w < h ? w : h) / 2;
+		if (bw < 1)
+			return 0;
+	}
+	return bw;
+}
+
 #include <X11/Xlib.h>
 #include <X11/Xmd.h>
 #include <X11/Xatom.h>
@@ -218,6 +258,8 @@ typedef struct {
 	bool switchCycleDuringWait;
 	bool switchCycleDesktops;
 	bool exposeCycleDesktops;
+	/** Paging: only lay out tiles for desktops that have windows (+ current). */
+	bool pagingOccupiedOnly;
 	int distance;
 	bool allowUpscale;
 
@@ -228,6 +270,11 @@ typedef struct {
 	bool moveMouse;
 	bool includeFrame;
 	int cornerRadius;
+	int previewBorderWidth;
+	char *previewBorderColor;
+	char *previewBorderHighlightColor;
+	char *previewBorderMultiselectColor;
+	bool previewBorderUseHighlight;
 	client_disp_mode_t *clientDisplayModes;
 	pictspec_t iconSpec;
 	int iconSize;
@@ -310,6 +357,7 @@ typedef struct {
 	.switchCycleDuringWait = false, \
 	.switchCycleDesktops = false, \
 	.exposeCycleDesktops = false, \
+	.pagingOccupiedOnly = false, \
 	.distance = 50, \
 	.allowUpscale = false, \
 \
@@ -320,6 +368,11 @@ typedef struct {
 	.moveMouse = false, \
 	.includeFrame = false, \
 	.cornerRadius = 0, \
+	.previewBorderWidth = 0, \
+	.previewBorderColor = NULL, \
+	.previewBorderHighlightColor = NULL, \
+	.previewBorderMultiselectColor = NULL, \
+	.previewBorderUseHighlight = false, \
 	.clientDisplayModes = NULL, \
 	.iconSpec = PICTSPECT_INIT, \
 	.iconSize = 48, \
@@ -1431,6 +1484,14 @@ void XRoundedRectComposite(session_t *ps,
 		int dst_x, int dst_y,
 		int w, int h,
 		int radius);
+
+void XRoundedRectRingComposite(session_t *ps,
+		Picture dst,
+		int dst_x, int dst_y,
+		int w, int h,
+		int radius,
+		int border_width,
+		XRenderColor *color);
 
 extern session_t *ps_g;
 
