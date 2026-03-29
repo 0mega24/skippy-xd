@@ -47,6 +47,14 @@ clientList = _NET_CLIENT_LIST
 # Turn on pseudo-transparency
 pseudoTrans = true
 
+# bspwm: omit scratchpad windows from switch/expose/paging (uses: bspwmControl query -N -n '.scratch' + query -T -n)
+# bspwmControl = name or full path of your bspc-compatible CLI (default bspc). Custom forks often use
+# a different name; the skippy-xd daemon may not inherit your login PATH — use an absolute path if needed.
+# bspwmControl = bspc
+# bspwmControl = 024bspc
+filterBspwmScratch = true
+bspwmControl = /home/omega24/.local/bin/024bspc
+
 [multimonitor]
 
 # Filter windows by Xinerama monitor
